@@ -2,7 +2,7 @@
 const assert = require('assert');
 const c = require('./core.js');
 
-assert.deepStrictEqual(c.levelInfo(0), { lvl: 1, into: 0, need: 100, rank: 'E' });
+assert.deepStrictEqual(c.levelInfo(0), { lvl: 1, into: 0, need: 100, rank: 'Seed' });
 assert.strictEqual(c.levelInfo(219).lvl, 2);
 assert.strictEqual(c.levelInfo(220).lvl, 3);
 assert.strictEqual(c.weekKey('2027-01-03'), '2026-12-28'); // Sunday -> Monday

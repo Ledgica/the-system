@@ -1,21 +1,21 @@
-// Pure game logic. XP and gold are derived from logs, so undoing anything never drifts.
+// Pure game logic for Evergreen. XP and gold are derived from logs, so undoing anything never drifts.
 const STATS = ['STR', 'AGI', 'VIT', 'INT', 'SEN'];
-const STAT_NAMES = { STR: 'Strength', AGI: 'Agility', VIT: 'Vitality', INT: 'Intelligence', SEN: 'Sense' };
-const RANKS = [[70, 'S'], [50, 'A'], [35, 'B'], [20, 'C'], [10, 'D'], [1, 'E']];
+const STAT_NAMES = { STR: 'Strength', AGI: 'Endurance', VIT: 'Recovery', INT: 'Mind', SEN: 'Calm' };
+const RANKS = [[70, 'Ancient Oak'], [50, 'Oak'], [35, 'Tree'], [20, 'Sapling'], [10, 'Sprout'], [1, 'Seed']]; // growth stages
 const PENALTY_PER_QUEST = 10, RUN_XP_PER_KM = 10, HALF = 21.1, CLEAR_BONUS = 20, POINTS_PER_LEVEL = 3, BOSS_DMG_PER_KM = 15, GOLD_RATE = 4;
 const DUNGEONS = [
-  { km: 5, name: '5K Gate', rank: 'E' }, { km: 10, name: '10K Gate', rank: 'D' }, { km: 15, name: '15K Gate', rank: 'C' },
-  { km: 18, name: '18K Gate', rank: 'B' }, { km: HALF, name: 'Half Marathon', rank: 'S' },
+  { km: 5, name: '5 km run' }, { km: 10, name: '10 km run' }, { km: 15, name: '15 km run' },
+  { km: 18, name: '18 km run' }, { km: HALF, name: 'Half marathon' },
 ];
 const SKILLS = [
-  { lv: 3, id: 'sprint', name: 'Sprint', desc: 'Run EXP +20%' },
-  { lv: 6, id: 'iron', name: 'Iron Will', desc: 'Missed-day penalties halved' },
-  { lv: 10, id: 'learner', name: 'Quick Learner', desc: 'Daily clear bonus doubled' },
-  { lv: 15, id: 'bloodlust', name: 'Bloodlust', desc: 'Boss damage +25%' },
-  { lv: 20, id: 'wind', name: 'Second Wind', desc: 'Penalty Zone restores 100% of lost EXP' },
-  { lv: 30, id: 'domain', name: "Monarch's Domain", desc: 'All quest EXP +10%' },
+  { lv: 3, id: 'sprint', name: 'Light feet', desc: 'Runs earn 20% more XP' },
+  { lv: 6, id: 'iron', name: 'Forgiving', desc: 'Missed-day penalties halved' },
+  { lv: 10, id: 'learner', name: 'Momentum', desc: 'All-habits bonus doubled' },
+  { lv: 15, id: 'bloodlust', name: 'Focus', desc: 'Weekly challenge progress +25%' },
+  { lv: 20, id: 'wind', name: 'Second wind', desc: 'Catch-up task restores all lost XP' },
+  { lv: 30, id: 'domain', name: 'Deep roots', desc: 'All habit XP +10%' },
 ];
-const BOSSES = ['Iron Fang Alpha', 'Frost Wraith', 'Stone Sentinel', 'Crimson Knight', 'Hollow Wyvern', 'Abyssal Serpent', 'Ashen Colossus', 'Void Lich'];
+const BOSSES = ['Steady start', 'Find the rhythm', 'Hold the line', 'Build momentum', 'Go a little further', 'Keep the fire', 'Stay the course', 'Finish strong'];
 const PZ_TASKS = ['Run 3 km or 30 min cardio', '100 burpees (any sets)', 'Plank 5 minutes total', 'Cold shower + 20 min tidy-up', 'No social media until bedtime', 'Walk 8,000 extra steps'];
 const PLAN = [6, 7, 8, 6, 9, 10, 11, 8, 12, 13, 14, 10, 16, 18, 12, HALF]; // long run per week, 16-week build to race
 const DEFAULT_QUESTS = [
@@ -169,24 +169,24 @@ const longestRun = s => s.runs.reduce((m, r) => Math.max(m, r.km), 0);
 const totalKm = s => Math.round(s.runs.reduce((a, r) => a + r.km, 0) * 10) / 10;
 
 const ACH = [
-  ['first', 'First Step', 'Complete your first quest', s => Object.keys(s.days).length > 0],
-  ['full10', 'Disciplined', '10 full Daily Quest clears', s => Object.values(s.days).filter(d => d._bonus).length >= 10],
-  ['full100', 'The Routine', '100 full Daily Quest clears', s => Object.values(s.days).filter(d => d._bonus).length >= 100],
+  ['first', 'First step', 'Complete your first habit', s => Object.keys(s.days).length > 0],
+  ['full10', 'Consistent', 'Finish all habits on 10 days', s => Object.values(s.days).filter(d => d._bonus).length >= 10],
+  ['full100', 'The routine', 'Finish all habits on 100 days', s => Object.values(s.days).filter(d => d._bonus).length >= 100],
   ['streak7', 'Unbroken', '7-day streak', s => bestStreak(s) >= 7],
   ['streak30', 'Relentless', '30-day streak', s => bestStreak(s) >= 30],
-  ['streak100', 'The Undying', '100-day streak', s => bestStreak(s) >= 100],
-  ['run5', 'Gate Runner', 'Run 5 km in one go', s => longestRun(s) >= 5],
-  ['run10', 'Ten-K Hunter', 'Run 10 km in one go', s => longestRun(s) >= 10],
-  ['half', 'Half Marathoner', 'Run 21.1 km in one go', s => longestRun(s) >= HALF],
-  ['km100', 'Road Eater', 'Run 100 km in total', s => totalKm(s) >= 100],
-  ['km500', 'The Long Road', 'Run 500 km in total', s => totalKm(s) >= 500],
-  ['read50', 'Scholar', 'Complete INT quests 50 times', s => Object.values(s.days).reduce((a, d) => a + Object.values(d).filter(e => e[1] === 'INT').length, 0) >= 50],
-  ['boss1', 'Raider', 'Defeat a weekly boss', s => Object.keys(s.bosses).length >= 1],
-  ['boss10', 'Raid Leader', 'Defeat 10 weekly bosses', s => Object.keys(s.bosses).length >= 10],
-  ['pz', 'Survivor', 'Clear a Penalty Zone', s => s.recovered.length >= 1],
-  ['lv10', 'Awakened Hunter', 'Reach level 10', s => level(s) >= 10],
-  ['lv25', 'Elite Hunter', 'Reach level 25', s => level(s) >= 25],
-  ['lv50', 'National Level', 'Reach level 50', s => level(s) >= 50],
+  ['streak100', 'Evergreen', '100-day streak', s => bestStreak(s) >= 100],
+  ['run5', '5K finisher', 'Run 5 km in one go', s => longestRun(s) >= 5],
+  ['run10', '10K finisher', 'Run 10 km in one go', s => longestRun(s) >= 10],
+  ['half', 'Half marathoner', 'Run 21.1 km in one go', s => longestRun(s) >= HALF],
+  ['km100', '100 km club', 'Run 100 km in total', s => totalKm(s) >= 100],
+  ['km500', 'The long road', 'Run 500 km in total', s => totalKm(s) >= 500],
+  ['read50', 'Bookworm', 'Complete Mind habits 50 times', s => Object.values(s.days).reduce((a, d) => a + Object.values(d).filter(e => e[1] === 'INT').length, 0) >= 50],
+  ['boss1', 'Challenge met', 'Complete a weekly challenge', s => Object.keys(s.bosses).length >= 1],
+  ['boss10', 'Ten strong weeks', 'Complete 10 weekly challenges', s => Object.keys(s.bosses).length >= 10],
+  ['pz', 'Bounced back', 'Finish a catch-up task', s => s.recovered.length >= 1],
+  ['lv10', 'Level 10', 'Reach level 10', s => level(s) >= 10],
+  ['lv25', 'Level 25', 'Reach level 25', s => level(s) >= 25],
+  ['lv50', 'Level 50', 'Reach level 50', s => level(s) >= 50],
 ].map(([id, title, desc, test]) => ({ id, title, desc, test }));
 
 // Half marathon plan: 16-week build ending on race day; base building before that
