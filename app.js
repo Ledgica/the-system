@@ -3,6 +3,8 @@ const KEY = 'system-v1';
 const $ = id => document.getElementById(id);
 const esc = t => String(t).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
 const TITLES = [[70, 'Monarch of Self'], [50, 'Unyielding'], [35, 'Gatebreaker'], [20, 'Iron Will'], [10, 'Persistent'], [5, 'Early Riser'], [1, 'Awakened']];
+const RCOL = { E: '#9fb3cc', D: '#3ee6c4', C: '#58b4ff', B: '#a77bff', A: '#ffcf5a', S: '#ff4d6a' };
+const rankOf = l => RANKS.find(([m]) => l >= m)[1];
 const JOBS = { E: 'Novice', D: 'Runner', C: 'Striver', B: 'Vanguard', A: 'Champion', S: 'Monarch' };
 const fmtDay = d => new Date(d + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
 const motion = !matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -56,6 +58,21 @@ function frame() {
 }
 if (motion) { sizeFx(); addEventListener('resize', sizeFx); frame(); }
 
+// ---------- City skyline
+{
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  let x = 0, b = '', w = '';
+  while (x < 400) {
+    const bw = 14 + rnd() * 26, bh = 30 + rnd() * 120;
+    b += `<rect x="${x}" y="${200 - bh}" width="${bw}" height="${bh}"/>`;
+    if (rnd() > 0.6) b += `<rect x="${x + bw / 2 - 1}" y="${200 - bh - 14}" width="2" height="14"/>`;
+    for (let wy = 200 - bh + 8; wy < 196; wy += 9) for (let wx = x + 4; wx < x + bw - 4; wx += 7) if (rnd() > 0.86) w += `<rect x="${wx}" y="${wy}" width="2.5" height="3.5"/>`;
+    x += bw + 1;
+  }
+  const c = $('city'); c.setAttribute('viewBox', '0 0 400 200');
+  c.innerHTML = `<defs><linearGradient id="cg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0a1630"/><stop offset="1" stop-color="#02040a"/></linearGradient></defs><g fill="url(#cg)" stroke="rgba(88,180,255,.25)" stroke-width=".5">${b}</g><g fill="#7cc4ff" opacity=".55">${w}</g>`;
+}
+
 // ---------- Effects
 function floatText(text, x, y, cls = '') {
   const el = document.createElement('div');
@@ -78,6 +95,7 @@ function next() {
   if (n.lvl) {
     $('lvupText').textContent = `LV. ${n.from}  →  LV. ${n.lvl}`;
     $('lvupSub').innerHTML = n.sub;
+    $('lvupRank').textContent = n.rankUp;
     $('lvup').hidden = false; SFX.level(); return;
   }
   $('popHead').textContent = n.head;
@@ -97,7 +115,7 @@ function checkLevel() {
   const { lvl, rank } = levelInfo(totalXP(s)), prev = s.lastLevel || 1;
   if (lvl > prev) {
     const skills = SKILLS.filter(k => k.lv > prev && k.lv <= lvl).map(k => `<br>Skill unlocked: <b class="ttl">${k.name}</b>`).join('');
-    push({ lvl, from: prev, sub: `Rank ${rank} · +${(lvl - prev) * POINTS_PER_LEVEL} stat points${skills}` });
+    push({ lvl, from: prev, rankUp: rankOf(prev) !== rank ? `RANK UP · ${rankOf(prev)} → ${rank}` : '', sub: `+${(lvl - prev) * POINTS_PER_LEVEL} stat points${skills}` });
   }
   if (lvl < prev) notify('LEVEL DOWN', `Penalties dropped you to <b>Level ${lvl}</b>.<br>Complete your Daily Quest.`, true);
   s.lastLevel = lvl;
@@ -120,6 +138,7 @@ function render() {
   const equipped = ACH.find(a => a.id === s.title && a.test(s));
   $('goldTop').textContent = g + ' G';
   $('rank').textContent = L.rank;
+  document.body.style.setProperty('--rk', RCOL[L.rank]);
   $('lvl').textContent = L.lvl;
   $('pname').textContent = s.name;
   $('title').textContent = equipped ? equipped.title : TITLES.find(([m]) => L.lvl >= m)[1];
@@ -128,6 +147,7 @@ function render() {
   $('xpbar').style.width = (L.into / L.need * 100) + '%';
   $('xptext').textContent = `${L.into} / ${L.need}  ·  total ${xp}`;
   $('pts').textContent = fp > 0 ? `AVAILABLE POINTS: ${fp}` : '';
+  $('radar').innerHTML = radar(st);
   $('stats').innerHTML = STATS.map(k => `<div class="stat"><span><span class="tag">${k}</span><br><span class="sub">${STAT_NAMES[k]}</span></span><b>${st[k]}</b>${fp > 0 ? `<button class="plus" data-stat="${k}" aria-label="Add point to ${STAT_NAMES[k]}">+</button>` : '<span></span>'}</div>`).join('');
   $('skills').innerHTML = SKILLS.map(k => `<div class="skill${L.lvl >= k.lv ? '' : ' lock'}"><span class="ic"><span>${k.lv}</span></span><span><b>${k.name}</b>${L.lvl >= k.lv ? '' : ` <span class="sub">· Lv ${k.lv}</span>`}<br><span class="sub">${k.desc}</span></span></div>`).join('');
 
@@ -151,7 +171,7 @@ function render() {
 
   const b = boss(s);
   $('bossBox').classList.toggle('dead', !!b.defeated);
-  $('bossBox').querySelector('svg').style.filter = `hue-rotate(${b.idx * 40}deg) drop-shadow(0 0 10px var(--red))`;
+  $('bossBox').querySelector('svg').style.filter = `hue-rotate(${-(b.idx % 4) * 22}deg) drop-shadow(0 0 10px var(--red))`;
   $('bossRank').textContent = `RAID BOSS · WEEK ${b.idx + 1}`;
   $('bossName').textContent = b.name;
   $('bossHp').style.width = Math.max(0, 100 - b.dmg / b.hp * 100) + '%';
@@ -215,6 +235,19 @@ function timers() {
   $('pzTime').textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
 }
 
+function radar(st) {
+  const max = Math.max(20, ...STATS.map(k => st[k])) * 1.1, R = 82;
+  const pt = (i, r) => { const a = (-90 + i * 72) * Math.PI / 180; return [Math.cos(a) * r, Math.sin(a) * r]; };
+  const ring = f => STATS.map((_, i) => pt(i, R * f).join(',')).join(' ');
+  const poly = STATS.map((k, i) => pt(i, R * st[k] / max).join(',')).join(' ');
+  return `<defs><radialGradient id="rf"><stop offset="0" stop-color="#58b4ff" stop-opacity=".15"/><stop offset="1" stop-color="#58b4ff" stop-opacity=".55"/></radialGradient></defs>`
+    + [1, 0.75, 0.5, 0.25].map(f => `<polygon points="${ring(f)}" fill="none" stroke="rgba(120,195,255,${f === 1 ? 0.6 : 0.2})"/>`).join('')
+    + STATS.map((_, i) => `<line x1="0" y1="0" x2="${pt(i, R)[0]}" y2="${pt(i, R)[1]}" stroke="rgba(120,195,255,.2)"/>`).join('')
+    + `<polygon points="${poly}" fill="url(#rf)" stroke="#9fd4ff" stroke-width="2" style="filter:drop-shadow(0 0 6px #58b4ff)"/>`
+    + STATS.map((k, i) => { const [x, y] = pt(i, R * st[k] / max); return `<circle cx="${x}" cy="${y}" r="3.5" fill="#fff"/>`; }).join('')
+    + STATS.map((k, i) => { const [x, y] = pt(i, R + 20); return `<text x="${x}" y="${y - 4}" text-anchor="middle">${k}</text><text class="val" x="${x}" y="${y + 12}" text-anchor="middle">${st[k]}</text>`; }).join('');
+}
+
 function chart(rows) {
   const max = Math.max(1, ...rows.map(([, v]) => Math.abs(v)));
   return rows.map(([w, v]) => `<div><b>${v || ''}</b><i class="${v < 0 ? 'neg' : ''}" style="height:${Math.abs(v) / max * 100}%"></i><span>${new Date(w + 'T12:00:00').toLocaleDateString(undefined, { day: 'numeric', month: 'numeric' })}</span></div>`).join('');
@@ -236,7 +269,7 @@ function show(tab) {
   if (tab === 'system') renderEdit();
   SFX.open(); scrollTo(0, 0);
 }
-document.querySelector('nav').onclick = e => { const t = e.target.dataset.tab; if (t) show(t); };
+document.querySelector('nav').onclick = e => { const b = e.target.closest('[data-tab]'); if (b) show(b.dataset.tab); };
 $('gear').onclick = () => show('system');
 
 $('stats').onclick = e => {
