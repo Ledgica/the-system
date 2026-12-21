@@ -1,18 +1,23 @@
-// Pure game logic. XP is always derived from the logs, so undoing a quest never drifts.
+// Pure game logic. XP and gold are derived from logs, so undoing anything never drifts.
 const STATS = ['STR', 'AGI', 'VIT', 'INT', 'SEN'];
 const STAT_NAMES = { STR: 'Strength', AGI: 'Agility', VIT: 'Vitality', INT: 'Intelligence', SEN: 'Sense' };
 const RANKS = [[70, 'S'], [50, 'A'], [35, 'B'], [20, 'C'], [10, 'D'], [1, 'E']];
-const PENALTY_PER_QUEST = 10;
-const RUN_XP_PER_KM = 10;
-const HALF = 21.1;
+const PENALTY_PER_QUEST = 10, RUN_XP_PER_KM = 10, HALF = 21.1, CLEAR_BONUS = 20, POINTS_PER_LEVEL = 3, BOSS_DMG_PER_KM = 15, GOLD_RATE = 4;
 const DUNGEONS = [
-  { km: 5, name: '5K Gate', rank: 'E' },
-  { km: 10, name: '10K Gate', rank: 'D' },
-  { km: 15, name: '15K Gate', rank: 'C' },
-  { km: 18, name: '18K Gate', rank: 'B' },
-  { km: HALF, name: 'Half Marathon', rank: 'S' },
+  { km: 5, name: '5K Gate', rank: 'E' }, { km: 10, name: '10K Gate', rank: 'D' }, { km: 15, name: '15K Gate', rank: 'C' },
+  { km: 18, name: '18K Gate', rank: 'B' }, { km: HALF, name: 'Half Marathon', rank: 'S' },
 ];
-
+const SKILLS = [
+  { lv: 3, id: 'sprint', name: 'Sprint', desc: 'Run EXP +20%' },
+  { lv: 6, id: 'iron', name: 'Iron Will', desc: 'Missed-day penalties halved' },
+  { lv: 10, id: 'learner', name: 'Quick Learner', desc: 'Daily clear bonus doubled' },
+  { lv: 15, id: 'bloodlust', name: 'Bloodlust', desc: 'Boss damage +25%' },
+  { lv: 20, id: 'wind', name: 'Second Wind', desc: 'Penalty Zone restores 100% of lost EXP' },
+  { lv: 30, id: 'domain', name: "Monarch's Domain", desc: 'All quest EXP +10%' },
+];
+const BOSSES = ['Iron Fang Alpha', 'Frost Wraith', 'Stone Sentinel', 'Crimson Knight', 'Hollow Wyvern', 'Abyssal Serpent', 'Ashen Colossus', 'Void Lich'];
+const PZ_TASKS = ['Run 3 km or 30 min cardio', '100 burpees (any sets)', 'Plank 5 minutes total', 'Cold shower + 20 min tidy-up', 'No social media until bedtime', 'Walk 8,000 extra steps'];
+const PLAN = [6, 7, 8, 6, 9, 10, 11, 8, 12, 13, 14, 10, 16, 18, 12, HALF]; // long run per week, 16-week build to race
 const DEFAULT_QUESTS = [
   { id: 'q1', name: 'Run or training session (as per plan)', stat: 'AGI', xp: 30 },
   { id: 'q2', name: '50 push-ups · 50 squats · 50 sit-ups', stat: 'STR', xp: 25 },
@@ -20,64 +25,182 @@ const DEFAULT_QUESTS = [
   { id: 'q4', name: 'Meditate 10 min or journal', stat: 'SEN', xp: 15 },
   { id: 'q5', name: 'In bed by 11 pm, no phone first hour awake', stat: 'VIT', xp: 15 },
 ];
+const DEFAULT_SHOP = [
+  { id: 's1', name: 'Favourite meal / cheat meal', g: 150 },
+  { id: 's2', name: 'Movie or gaming night', g: 200 },
+  { id: 's3', name: 'Lazy morning (sleep in)', g: 250 },
+  { id: 's4', name: 'New book', g: 400 },
+  { id: 's5', name: 'New running gear', g: 2000 },
+];
+const REST_PASS_PRICE = 300;
 
 const dayKey = (d = new Date()) => d.toLocaleDateString('en-CA'); // local YYYY-MM-DD
 const addDays = (key, n) => { const d = new Date(key + 'T12:00:00'); d.setDate(d.getDate() + n); return dayKey(d); };
+const weekKey = key => { const d = new Date(key + 'T12:00:00'); return addDays(key, -((d.getDay() + 6) % 7)); }; // Monday
+const daysBetween = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 864e5);
 
 function newState(today = dayKey()) {
-  return { name: 'Player', quests: DEFAULT_QUESTS.map(q => ({ ...q })), days: {}, runs: [], penalties: [], start: today, lastSeen: today };
+  return {
+    name: 'Player', quests: DEFAULT_QUESTS.map(q => ({ ...q })), days: {}, runs: [], penalties: [], start: today, lastSeen: today,
+    alloc: {}, spent: [], inv: { rest: 0 }, shop: DEFAULT_SHOP.map(x => ({ ...x })), rest: [], pq: null, recovered: [], bosses: {},
+    title: '', sound: true, raceDate: '2027-10-17', seenAch: [], lastLevel: 1,
+  };
 }
 
-// XP needed to go from level n to n+1
+// Old saves keep working: fill new fields, mark old full days with the clear bonus
+function migrate(s, today = dayKey()) {
+  s = Object.assign(newState(s.start || today), s);
+  for (const d of Object.values(s.days)) if (!d._bonus && s.quests.every(q => d[q.id])) d._bonus = [CLEAR_BONUS, '-'];
+  return s;
+}
+
 const need = n => 100 + 20 * (n - 1);
+const runXP = r => r.xp ?? Math.round(r.km * RUN_XP_PER_KM);
 
-function totalXP(s) {
-  let xp = 0;
-  for (const d of Object.values(s.days)) for (const [qxp] of Object.values(d)) xp += qxp;
-  for (const r of s.runs) xp += Math.round(r.km * RUN_XP_PER_KM);
-  for (const p of s.penalties) xp -= p.xp;
-  return Math.max(0, xp);
+function xpByDate(s) {
+  const m = {}, add = (d, x) => (m[d] = (m[d] || 0) + x);
+  for (const [d, day] of Object.entries(s.days)) for (const [x] of Object.values(day)) add(d, x);
+  for (const r of s.runs) add(r.date, runXP(r));
+  for (const b of Object.values(s.bosses)) add(b.date, b.xp);
+  for (const r of s.recovered) add(r.date, r.xp);
+  for (const p of s.penalties) add(p.date, -p.xp);
+  return m;
 }
+const totalXP = s => Math.max(0, Object.values(xpByDate(s)).reduce((a, b) => a + b, 0));
 
 function levelInfo(xp) {
   let lvl = 1;
   while (xp >= need(lvl)) { xp -= need(lvl); lvl++; }
   return { lvl, into: xp, need: need(lvl), rank: RANKS.find(([min]) => lvl >= min)[1] };
 }
+const level = s => levelInfo(totalXP(s)).lvl;
+const has = (s, id) => level(s) >= SKILLS.find(k => k.id === id).lv;
+
+function gold(s) {
+  const earned = totalXP(s) + s.penalties.reduce((a, p) => a + p.xp, 0); // penalties cost EXP, not gold
+  return Math.floor(earned / GOLD_RATE) + Object.values(s.bosses).reduce((a, b) => a + b.gold, 0) - s.spent.reduce((a, x) => a + x.g, 0);
+}
+
+const freePoints = s => (level(s) - 1) * POINTS_PER_LEVEL - Object.values(s.alloc).reduce((a, b) => a + b, 0);
 
 function stats(s) {
   const pts = Object.fromEntries(STATS.map(k => [k, 0]));
-  for (const d of Object.values(s.days)) for (const [qxp, stat] of Object.values(d)) pts[stat] += qxp;
-  for (const r of s.runs) pts.AGI += r.km * RUN_XP_PER_KM;
-  return Object.fromEntries(STATS.map(k => [k, 10 + Math.floor(pts[k] / 30)]));
+  for (const d of Object.values(s.days)) for (const [x, stat] of Object.values(d)) if (stat in pts) pts[stat] += x;
+  for (const r of s.runs) pts.AGI += runXP(r);
+  return Object.fromEntries(STATS.map(k => [k, 10 + Math.floor(pts[k] / 30) + (s.alloc[k] || 0)]));
 }
 
-// Called on open: every unfinished day between lastSeen and yesterday costs XP. Returns new penalties.
+const doneCount = (s, d) => s.quests.filter(q => (s.days[d] || {})[q.id]).length;
+const isFull = (s, d) => !!(s.days[d] && s.days[d]._bonus) || s.rest.includes(d);
+
+function toggleQuest(s, q, today = dayKey()) {
+  const d = s.days[today] || (s.days[today] = {});
+  if (d[q.id]) delete d[q.id]; else d[q.id] = [Math.round(q.xp * (has(s, 'domain') ? 1.1 : 1)), q.stat];
+  if (s.quests.length && doneCount(s, today) >= s.quests.length) d._bonus = d._bonus || [CLEAR_BONUS * (has(s, 'learner') ? 2 : 1), '-'];
+  else delete d._bonus;
+  if (!Object.keys(d).length) delete s.days[today];
+}
+
+function addRun(s, km, today = dayKey()) {
+  s.runs.push({ date: today, km, xp: Math.round(km * RUN_XP_PER_KM * (has(s, 'sprint') ? 1.2 : 1)) });
+}
+
+// On open: unfinished past days cost EXP and open a Penalty Zone for today. Returns new penalties.
 function settle(s, today = dayKey()) {
+  if (s.pq && s.pq.date < today) s.pq = null; // unfinished Penalty Zone expires
   const added = [];
   for (let d = s.lastSeen; d < today; d = addDays(d, 1)) {
-    if (d < s.start || s.penalties.some(p => p.date === d)) continue;
-    const done = Object.keys(s.days[d] || {}).length;
-    const missed = Math.max(0, s.quests.length - done);
-    if (missed) { const p = { date: d, xp: missed * PENALTY_PER_QUEST, missed }; s.penalties.push(p); added.push(p); }
+    if (d < s.start || s.rest.includes(d) || s.penalties.some(p => p.date === d)) continue;
+    const missed = Math.max(0, s.quests.length - doneCount(s, d));
+    if (missed) {
+      const p = { date: d, xp: Math.round(missed * PENALTY_PER_QUEST * (has(s, 'iron') ? 0.5 : 1)), missed };
+      s.penalties.push(p); added.push(p);
+    }
+  }
+  if (added.length) {
+    const h = [...today].reduce((a, c) => a + c.charCodeAt(0), 0);
+    s.pq = { date: today, task: PZ_TASKS[h % PZ_TASKS.length], xp: added.reduce((a, p) => a + p.xp, 0), done: false };
   }
   s.lastSeen = today;
   return added;
 }
 
-function toggleQuest(s, q, today = dayKey()) {
-  const d = s.days[today] || (s.days[today] = {});
-  if (d[q.id]) delete d[q.id]; else d[q.id] = [q.xp, q.stat];
-  if (!Object.keys(d).length) delete s.days[today];
+function clearPZ(s, today = dayKey()) {
+  if (!s.pq || s.pq.done || s.pq.date !== today) return 0;
+  const xp = Math.round(s.pq.xp * (has(s, 'wind') ? 1 : 0.5));
+  s.pq.done = true;
+  s.recovered.push({ date: today, xp });
+  return xp;
+}
+
+function boss(s, today = dayKey()) {
+  const wk = weekKey(today), idx = Math.max(0, Math.round(daysBetween(weekKey(s.start), wk) / 7));
+  const end = addDays(wk, 7);
+  let dmg = 0;
+  for (const [d, day] of Object.entries(s.days)) if (d >= wk && d < end) for (const [k, [x]] of Object.entries(day)) if (k !== '_bonus') dmg += x;
+  for (const r of s.runs) if (r.date >= wk && r.date < end) dmg += r.km * BOSS_DMG_PER_KM;
+  dmg = Math.round(dmg * (has(s, 'bloodlust') ? 1.25 : 1));
+  return { wk, name: BOSSES[idx % BOSSES.length], idx, hp: Math.min(1200, 600 + 40 * idx), dmg, defeated: s.bosses[wk] };
+}
+
+// Returns the boss if this call defeated it
+function checkBoss(s, today = dayKey()) {
+  const b = boss(s, today);
+  if (b.defeated || b.dmg < b.hp) return null;
+  s.bosses[b.wk] = { date: today, xp: 150 + 10 * b.idx, gold: 100, name: b.name };
+  s.inv.rest = (s.inv.rest || 0) + 1;
+  return b;
 }
 
 function streak(s, today = dayKey()) {
-  const full = d => Object.keys(s.days[d] || {}).length >= s.quests.length;
-  let n = 0, d = full(today) ? today : addDays(today, -1);
-  while (full(d)) { n++; d = addDays(d, -1); }
+  let n = 0, d = isFull(s, today) ? today : addDays(today, -1);
+  while (isFull(s, d)) { n++; d = addDays(d, -1); }
   return n;
 }
 
-const longestRun = s => s.runs.reduce((m, r) => Math.max(m, r.km), 0);
+function bestStreak(s) {
+  const full = [...new Set([...Object.keys(s.days).filter(d => s.days[d]._bonus), ...s.rest])].sort();
+  let best = 0, run = 0, prev = null;
+  for (const d of full) { run = prev && addDays(prev, 1) === d ? run + 1 : 1; best = Math.max(best, run); prev = d; }
+  return best;
+}
 
-if (typeof module !== 'undefined') module.exports = { need, totalXP, levelInfo, stats, settle, toggleQuest, streak, newState, addDays, longestRun };
+const longestRun = s => s.runs.reduce((m, r) => Math.max(m, r.km), 0);
+const totalKm = s => Math.round(s.runs.reduce((a, r) => a + r.km, 0) * 10) / 10;
+
+const ACH = [
+  ['first', 'First Step', 'Complete your first quest', s => Object.keys(s.days).length > 0],
+  ['full10', 'Disciplined', '10 full Daily Quest clears', s => Object.values(s.days).filter(d => d._bonus).length >= 10],
+  ['full100', 'The Routine', '100 full Daily Quest clears', s => Object.values(s.days).filter(d => d._bonus).length >= 100],
+  ['streak7', 'Unbroken', '7-day streak', s => bestStreak(s) >= 7],
+  ['streak30', 'Relentless', '30-day streak', s => bestStreak(s) >= 30],
+  ['streak100', 'The Undying', '100-day streak', s => bestStreak(s) >= 100],
+  ['run5', 'Gate Runner', 'Run 5 km in one go', s => longestRun(s) >= 5],
+  ['run10', 'Ten-K Hunter', 'Run 10 km in one go', s => longestRun(s) >= 10],
+  ['half', 'Half Marathoner', 'Run 21.1 km in one go', s => longestRun(s) >= HALF],
+  ['km100', 'Road Eater', 'Run 100 km in total', s => totalKm(s) >= 100],
+  ['km500', 'The Long Road', 'Run 500 km in total', s => totalKm(s) >= 500],
+  ['read50', 'Scholar', 'Complete INT quests 50 times', s => Object.values(s.days).reduce((a, d) => a + Object.values(d).filter(e => e[1] === 'INT').length, 0) >= 50],
+  ['boss1', 'Raider', 'Defeat a weekly boss', s => Object.keys(s.bosses).length >= 1],
+  ['boss10', 'Raid Leader', 'Defeat 10 weekly bosses', s => Object.keys(s.bosses).length >= 10],
+  ['pz', 'Survivor', 'Clear a Penalty Zone', s => s.recovered.length >= 1],
+  ['lv10', 'Awakened Hunter', 'Reach level 10', s => level(s) >= 10],
+  ['lv25', 'Elite Hunter', 'Reach level 25', s => level(s) >= 25],
+  ['lv50', 'National Level', 'Reach level 50', s => level(s) >= 50],
+].map(([id, title, desc, test]) => ({ id, title, desc, test }));
+
+// Half marathon plan: 16-week build ending on race day; base building before that
+function plan(s, today = dayKey()) {
+  const weeksLeft = Math.floor(daysBetween(weekKey(today), s.raceDate) / 7); // 0 = race is this week
+  const wk = weekKey(today), end = addDays(wk, 7), runs = s.runs.filter(r => r.date >= wk && r.date < end);
+  const done = { km: Math.round(runs.reduce((a, r) => a + r.km, 0) * 10) / 10, long: runs.reduce((m, r) => Math.max(m, r.km), 0) };
+  if (weeksLeft < 0) return { phase: 'Race complete', weeksLeft, long: 0, km: 0, done };
+  if (weeksLeft >= PLAN.length) return { phase: 'Base building', weeksLeft, long: 6, km: 15, done };
+  const week = PLAN.length - weeksLeft, long = PLAN[week - 1];
+  return { phase: week === PLAN.length ? 'Race week' : `Build week ${week} of ${PLAN.length}`, weeksLeft, long, km: Math.round(long * 2.2), done };
+}
+
+if (typeof module !== 'undefined') module.exports = {
+  need, totalXP, levelInfo, stats, settle, toggleQuest, addRun, streak, bestStreak, newState, migrate, addDays, weekKey, longestRun,
+  gold, freePoints, clearPZ, boss, checkBoss, plan, ACH, isFull, xpByDate, has,
+};
